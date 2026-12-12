@@ -1,52 +1,94 @@
 package com.devconnect.DevConnect.controller;
 
-import com.devconnect.DevConnect.model.Developer;
-import org.springframework.web.bind.annotation.*;
+import com.devconnect.DevConnect.dto.developer.CreateDeveloperRequestDTO;
+import com.devconnect.DevConnect.dto.developer.DeveloperResponseDTO;
+import com.devconnect.DevConnect.dto.developer.PatchDeveloperRequestDTO;
+import com.devconnect.DevConnect.dto.developer.UpdateDeveloperRequestDTO;
+import com.devconnect.DevConnect.service.DeveloperService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
 @RestController
 @RequestMapping("/api/v1/developers")
 public class DeveloperController {
 
-    // ─── In-Memory Storage ────────────────────────────────────────
-    // ConcurrentHashMap is thread-safe — safe for concurrent requests
-    // AtomicLong is thread-safe for ID generation
-    // WARNING: All data is lost when the server restarts!
-    private final Map<Long, Developer> developerStore = new ConcurrentHashMap<>();
-    private final AtomicLong idCounter = new AtomicLong(1);
+    private final DeveloperService developerService;
 
-    @GetMapping("/{id}")
-    public Developer getDeveloperById(@PathVariable Long id) {
-        return new Developer();
+    public DeveloperController(DeveloperService developerService) {
+        this.developerService = developerService;
     }
 
-    @GetMapping("/{skill1}/{skill2}")
-    public List<Developer> getDevelopersBySkills(@PathVariable String skill1, @PathVariable String skill2) {
-        return new ArrayList<>();
+    /**
+     * GET /api/v1/developers
+     * Returns 200 with an empty list when no developers exist.
+     */
+    @GetMapping
+    public ResponseEntity<List<DeveloperResponseDTO>> getAllDevelopers() {
+        return ResponseEntity.ok(developerService.getAllDevelopers());
     }
 
-    // GET /api/v1/developes/search?skill=Java&city=Bangalore&count=15
+    /**
+     * GET /api/v1/developers/search?skill=Java
+     * Case-insensitive exact skill match. Returns an empty list when nothing
+     * matches.
+     */
     @GetMapping("/search")
-    public List<Developer> getDevelopersBySkillAndLocation(
-             @RequestParam String skill,
-             @RequestParam(required = false) String city,
-             @RequestParam(defaultValue = "10") int count) {
-        return new ArrayList<>();
+    public ResponseEntity<List<DeveloperResponseDTO>> getDevelopersBySkill(
+            @RequestParam String skill) {
+        return ResponseEntity.ok(developerService.getDevelopersBySkill(skill));
     }
 
+    /**
+     * GET /api/v1/developers/{id}
+     * Returns 404 when the developer does not exist.
+     */
+    @GetMapping("/{id}")
+    public ResponseEntity<DeveloperResponseDTO> getDeveloperById(@PathVariable Long id) {
+        return ResponseEntity.ok(developerService.getDeveloperById(id));
+    }
 
-    // Body: {"name":"Riya","email":"riya@test.com","skills":["Java"]}
+    /**
+     * POST /api/v1/developers
+     * Returns 201 Created, or 409 Conflict on duplicate email/phone.
+     */
     @PostMapping
-    public Developer createDeveloper(@RequestBody Developer developer) {
-        System.out.println(developer.getName());
-        System.out.println(developer.getEmail());
-
-        return developer;
+    public ResponseEntity<DeveloperResponseDTO> createDeveloper(
+            @RequestBody CreateDeveloperRequestDTO request) {
+        DeveloperResponseDTO created = developerService.createDeveloper(request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
+    /**
+     * PUT /api/v1/developers/{id}
+     * Full replacement. Returns 404 for an unknown ID and 409 for a duplicate
+     * email/phone belonging to another developer.
+     */
+    @PutMapping("/{id}")
+    public ResponseEntity<DeveloperResponseDTO> replaceDeveloper(
+            @PathVariable Long id,
+            @RequestBody UpdateDeveloperRequestDTO request) {
+        return ResponseEntity.ok(developerService.replaceDeveloper(id, request));
+    }
+
+    /**
+     * PATCH /api/v1/developers/{id}
+     * Omitted fields stay unchanged. Returns 404/409 under the same rules as PUT.
+     */
+    @PatchMapping("/{id}")
+    public ResponseEntity<DeveloperResponseDTO> patchDeveloper(
+            @PathVariable Long id,
+            @RequestBody PatchDeveloperRequestDTO request) {
+        return ResponseEntity.ok(developerService.patchDeveloper(id, request));
+    }
 }

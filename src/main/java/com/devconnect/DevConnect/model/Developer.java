@@ -1,41 +1,101 @@
 package com.devconnect.DevConnect.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.persistence.*;
+
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Developer is a JPA entity mapped to the "developers" table.
+ */
+@Entity
+@Table(name = "developers")
 public class Developer {
-    private Long id;
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "developer_id")
+    private Long developerId;
+
+    @Column(name = "name", nullable = false)
     private String name;
+
+    @Column(name = "email", nullable = false, unique = true)
     private String email;
+
+    @Column(name = "phone_number", nullable = false, unique = true)
+    private String phoneNumber;
+
+    @Column(name = "bio", nullable = false)
     private String bio;
+
+    @Column(name = "city")
     private String city;
-    private List<String> skills;
+
+    @ManyToMany(fetch = FetchType.LAZY)
+    @JoinTable(
+            name = "developer_skills",
+            joinColumns = @JoinColumn(name = "developer_id"),
+            inverseJoinColumns = @JoinColumn(name = "skill_id")
+    )
+    private List<Skill> skills = new ArrayList<>();
+
+    @Column(name = "linkedin_url", unique = true)
     private String linkedInURL;
+
+    @Column(name = "github_url", unique = true)
     private String githubInURL;
+
+    @Column(name = "years_of_experience")
     private Double yearsOfExperience;
+
+    @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;
 
+    @Column(name = "updated_at")
+    private LocalDateTime updatedAt;
+
+    @OneToMany(mappedBy = "owner", cascade = CascadeType.ALL)
+    @JsonIgnore
+    private List<Project> ownedProjects = new ArrayList<>();
+
+    @OneToMany(mappedBy = "developer", cascade = CascadeType.ALL)
+    @JsonIgnore
+    private List<ProjectMember> enrolledProjects = new ArrayList<>();
+
+    @PrePersist
+    protected void onCreate() {
+        this.createdAt = LocalDateTime.now();
+        this.updatedAt = this.createdAt;
+    }
+
+    @PreUpdate
+    protected void onUpdate() {
+        this.updatedAt = LocalDateTime.now();
+    }
 
     public Developer() {
-        createdAt = LocalDateTime.now();
+        // Required by JPA
     }
 
-    public Developer(Long id, String name, String email) {
-        this.id = id;
+    public Developer(String name, String email, String phoneNumber) {
         this.name = name;
         this.email = email;
-        this.skills = new ArrayList<>();
-        createdAt = LocalDateTime.now();
+        this.phoneNumber = phoneNumber;
     }
 
-    // ─── Getters and Setters ─────────────────────────────────────
-    public Long getId() {
-        return id;
+    // ------------------------------------------------------------------
+    // Getters and setters
+    // ------------------------------------------------------------------
+
+    public Long getDeveloperId() {
+        return developerId;
     }
 
-    public void setId(Long id) {
-        this.id = id;
+    public void setDeveloperId(Long developerId) {
+        this.developerId = developerId;
     }
 
     public String getName() {
@@ -54,6 +114,14 @@ public class Developer {
         this.email = email;
     }
 
+    public String getPhoneNumber() {
+        return phoneNumber;
+    }
+
+    public void setPhoneNumber(String phoneNumber) {
+        this.phoneNumber = phoneNumber;
+    }
+
     public String getBio() {
         return bio;
     }
@@ -62,30 +130,41 @@ public class Developer {
         this.bio = bio;
     }
 
-    public List<String> getSkills() {
+    public String getCity() {
+        return city;
+    }
+
+    public void setCity(String city) {
+        this.city = city;
+    }
+
+    public List<Skill> getSkills() {
         return skills;
     }
 
-    // Is this method safe?
-    public void setSkills(List<String> skills) {
-        if (skills == null) {
-            this.skills = skills;
-        }
+    /**
+     * Replaces the developer's skill collection. A null value is treated as an
+     * empty collection. Callers must pass managed Skill entities.
+     */
+    public void setSkills(List<Skill> skills) {
+        this.skills = skills == null ? new ArrayList<>() : new ArrayList<>(skills);
     }
 
-    public void addSkill(String skill) {
-        if (skills == null) {
-            skills = new ArrayList<>();
+    public void addSkill(Skill skill) {
+        if (this.skills == null) {
+            this.skills = new ArrayList<>();
         }
         this.skills.add(skill);
     }
 
-    public void addSkills(List<String> skills) {
-        if (skills == null) {
-            this.skills = skills;
-        } else {
-            this.skills.addAll(skills);
+    public void addSkills(List<Skill> skills) {
+        if (skills == null || skills.isEmpty()) {
+            return;
         }
+        if (this.skills == null) {
+            this.skills = new ArrayList<>();
+        }
+        this.skills.addAll(skills);
     }
 
     public String getLinkedInURL() {
@@ -116,11 +195,23 @@ public class Developer {
         return createdAt;
     }
 
-    public String getCity() {
-        return city;
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
     }
 
-    public void setCity(String city) {
-        this.city = city;
+    public List<Project> getOwnedProjects() {
+        return ownedProjects;
+    }
+
+    public void setOwnedProjects(List<Project> ownedProjects) {
+        this.ownedProjects = ownedProjects;
+    }
+
+    public List<ProjectMember> getEnrolledProjects() {
+        return enrolledProjects;
+    }
+
+    public void setEnrolledProjects(List<ProjectMember> enrolledProjects) {
+        this.enrolledProjects = enrolledProjects;
     }
 }

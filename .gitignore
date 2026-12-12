@@ -1,5 +1,11 @@
 HELP.md
 target/
+# Local file-based H2 database
+data/
+*.mv.db
+*.trace.db
+# Local build/run logs
+*.log
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/

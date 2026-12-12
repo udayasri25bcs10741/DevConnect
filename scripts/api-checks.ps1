@@ -1,0 +1,342 @@
+# ---------------------------------------------------------------------------
+# DevConnect API end-to-end checks (Windows PowerShell 5.1+)
+#
+# Start the application first:
+#   .\mvnw.cmd spring-boot:run
+# or:
+#   java -jar target\DevConnect-0.0.1-SNAPSHOT.jar
+#
+# Then run:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\api-checks.ps1
+# ---------------------------------------------------------------------------
+
+$ErrorActionPreference = 'Stop'
+$BaseUrl = 'http://localhost:8080'
+$script:Pass = 0
+$script:Fail = 0
+
+function Call-Api {
+    param(
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [object]$Body = $null
+    )
+
+    $url = "$BaseUrl$Path"
+    $curlArgs = @('-s', '-w', "`n%{http_code}", '-X', $Method, '-H', 'Accept: application/json')
+    $tempFile = $null
+
+    if ($null -ne $Body) {
+        $json = $Body | ConvertTo-Json -Depth 10 -Compress
+        $tempFile = [System.IO.Path]::GetTempFileName()
+        [System.IO.File]::WriteAllText($tempFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+        $curlArgs += @('-H', 'Content-Type: application/json', '--data-binary', "@$tempFile")
+    }
+
+    $curlArgs += $url
+
+    try {
+        $raw = @(& curl.exe @curlArgs)
+    }
+    finally {
+        if ($tempFile -and (Test-Path $tempFile)) {
+            Remove-Item $tempFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $text = [string]::Join("`n", $raw)
+    $lastNewline = $text.LastIndexOf("`n")
+    if ($lastNewline -lt 0) {
+        throw "Unexpected curl output for $Method $Path`: $text"
+    }
+
+    $status = [int]$text.Substring($lastNewline + 1)
+    $responseBody = $text.Substring(0, $lastNewline)
+
+    Write-Host ("{0,-6} {1,-58} -> {2}" -f $Method, $Path, $status)
+
+    return [pscustomobject]@{
+        Status = $status
+        Body   = $responseBody
+    }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Message)
+    if ($Expected -eq $Actual) {
+        $script:Pass++
+        Write-Host "  PASS: $Message" -ForegroundColor Green
+    }
+    else {
+        $script:Fail++
+        Write-Host "  FAIL: $Message (expected='$Expected' actual='$Actual')" -ForegroundColor Red
+    }
+}
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if ($Condition) {
+        $script:Pass++
+        Write-Host "  PASS: $Message" -ForegroundColor Green
+    }
+    else {
+        $script:Fail++
+        Write-Host "  FAIL: $Message" -ForegroundColor Red
+    }
+}
+
+function From-JsonArray {
+    param([string]$Json)
+    if ([string]::IsNullOrWhiteSpace($Json)) { return @() }
+    $value = $Json | ConvertFrom-Json
+    if ($null -eq $value) { return @() }
+    return @($value)
+}
+
+function Ensure-Skill {
+    param([string]$Name, [string]$Category)
+    $list = Call-Api -Method GET -Path '/api/v1/skills'
+    $existing = From-JsonArray $list.Body | Where-Object { $_.name -eq $Name } | Select-Object -First 1
+    if ($existing) {
+        return [long]$existing.skillId
+    }
+
+    $created = Call-Api -Method POST -Path '/api/v1/skills' -Body @{ name = $Name; category = $Category }
+    if ($created.Status -ne 201) {
+        throw "Could not create skill '$Name' (HTTP $($created.Status))"
+    }
+    return [long](($created.Body | ConvertFrom-Json).skillId)
+}
+
+$suffix = Get-Date -Format 'yyyyMMddHHmmss'
+$uniquePhone = "98765$suffix"
+
+Write-Host "`n=== Health ==="
+$health = Call-Api -Method GET -Path '/health'
+Assert-Equal 200 $health.Status 'Health endpoint responds'
+
+Write-Host "`n=== Skills (supporting module) ==="
+$javaId = Ensure-Skill -Name 'Java' -Category 'Programming'
+$springId = Ensure-Skill -Name 'Spring Boot' -Category 'Framework'
+$postgresId = Ensure-Skill -Name 'PostgreSQL' -Category 'Database'
+$reactId = Ensure-Skill -Name 'React' -Category 'Frontend'
+Assert-True ($javaId -gt 0 -and $springId -gt 0 -and $postgresId -gt 0 -and $reactId -gt 0) 'Skill IDs are available'
+$allSkills = Call-Api -Method GET -Path '/api/v1/skills'
+Assert-Equal 200 $allSkills.Status 'GET all skills'
+Assert-True ((From-JsonArray $allSkills.Body).Count -ge 4) 'Skill list contains seeded skills'
+
+Write-Host "`n=== Developer module ==="
+$developerCreate = @{
+    name              = 'Riya Sharma'
+    email             = "riya.$suffix@test.com"
+    phoneNumber       = $uniquePhone
+    bio               = 'Backend developer'
+    city              = 'Bengaluru'
+    yearsOfExperience = 3.5
+    gitHubUrl         = "https://github.com/riya-$suffix"
+    linkedInUrl       = "https://linkedin.com/in/riya-$suffix"
+    skillIds          = @($javaId, $springId)
+}
+
+$createDev = Call-Api -Method POST -Path '/api/v1/developers' -Body $developerCreate
+Assert-Equal 201 $createDev.Status 'POST developer returns 201'
+$developer = $createDev.Body | ConvertFrom-Json
+$developerId = [long]$developer.developerId
+Assert-True ($developerId -gt 0) 'Developer ID generated by server'
+Assert-Equal 2 @($developer.skills).Count 'Developer has two skills'
+Assert-True ($null -ne $developer.createdAt -and $null -ne $developer.updatedAt) 'Server timestamps present'
+
+$getDev = Call-Api -Method GET -Path "/api/v1/developers/$developerId"
+Assert-Equal 200 $getDev.Status 'GET developer by ID'
+$fetchedDev = $getDev.Body | ConvertFrom-Json
+Assert-Equal $developerCreate.email $fetchedDev.email 'Fetched developer email matches'
+Assert-Equal $developerId ([long]$fetchedDev.developerId) 'Fetched developer ID matches'
+
+$allDevs = Call-Api -Method GET -Path '/api/v1/developers'
+Assert-Equal 200 $allDevs.Status 'GET all developers'
+Assert-True (@(From-JsonArray $allDevs.Body | Where-Object { [long]$_.developerId -eq $developerId }).Count -eq 1) 'List contains created developer'
+
+$developerPut = @{
+    name              = 'Riya S. Sharma'
+    email             = $developerCreate.email
+    phoneNumber       = $developerCreate.phoneNumber
+    bio               = 'Senior backend developer'
+    city              = 'Mysuru'
+    yearsOfExperience = 4.0
+    gitHubUrl         = $developerCreate.gitHubUrl
+    linkedInUrl       = $developerCreate.linkedInUrl
+    skillIds          = @($javaId, $postgresId)
+}
+$putDev = Call-Api -Method PUT -Path "/api/v1/developers/$developerId" -Body $developerPut
+Assert-Equal 200 $putDev.Status 'PUT developer returns 200'
+$updatedDev = $putDev.Body | ConvertFrom-Json
+Assert-Equal 'Riya S. Sharma' $updatedDev.name 'PUT changed name'
+Assert-Equal 'Mysuru' $updatedDev.city 'PUT changed city'
+Assert-Equal 4.0 $updatedDev.yearsOfExperience 'PUT changed yearsOfExperience'
+Assert-True (@(@($updatedDev.skills) | Where-Object { $_.name -eq 'PostgreSQL' }).Count -eq 1) 'PUT replaced skills'
+
+$patchDev = Call-Api -Method PATCH -Path "/api/v1/developers/$developerId" -Body @{ name = 'Riya Sharma' }
+Assert-Equal 200 $patchDev.Status 'PATCH developer returns 200'
+$patchedDev = $patchDev.Body | ConvertFrom-Json
+Assert-Equal 'Riya Sharma' $patchedDev.name 'PATCH changed provided field'
+Assert-Equal $developerPut.email $patchedDev.email 'PATCH left omitted email unchanged'
+Assert-Equal $developerPut.phoneNumber $patchedDev.phoneNumber 'PATCH left omitted phone unchanged'
+Assert-Equal 'Mysuru' $patchedDev.city 'PATCH left omitted city unchanged'
+Assert-Equal 4.0 $patchedDev.yearsOfExperience 'PATCH left omitted years unchanged'
+Assert-True (@(@($patchedDev.skills) | Where-Object { $_.name -eq 'PostgreSQL' }).Count -eq 1) 'PATCH left omitted skills unchanged'
+
+$patchNullDev = Call-Api -Method PATCH -Path "/api/v1/developers/$developerId" -Body @{ city = $null }
+Assert-Equal 200 $patchNullDev.Status 'PATCH developer with explicit null returns 200'
+$nullPatchedDev = $patchNullDev.Body | ConvertFrom-Json
+Assert-Equal 'Mysuru' $nullPatchedDev.city 'Explicit null is treated as no change'
+
+$searchJava = Call-Api -Method GET -Path '/api/v1/developers/search?skill=Java'
+Assert-Equal 200 $searchJava.Status 'Developer skill search (matching)'
+Assert-True (@(From-JsonArray $searchJava.Body | Where-Object { [long]$_.developerId -eq $developerId }).Count -eq 1) 'Matching skill finds developer'
+
+$searchCobol = Call-Api -Method GET -Path '/api/v1/developers/search?skill=COBOL'
+Assert-Equal 200 $searchCobol.Status 'Developer skill search (nonmatching)'
+Assert-Equal 0 (From-JsonArray $searchCobol.Body).Count 'Nonmatching skill returns empty list'
+
+$dupEmail = @{}
+foreach ($k in $developerCreate.Keys) { $dupEmail[$k] = $developerCreate[$k] }
+$dupEmail.email = $developerCreate.email
+$dupEmail.phoneNumber = "11111$suffix"
+$dupEmail.gitHubUrl = "https://github.com/duplicate-$suffix"
+$dupEmail.linkedInUrl = "https://linkedin.com/in/duplicate-$suffix"
+$dupEmailResult = Call-Api -Method POST -Path '/api/v1/developers' -Body $dupEmail
+Assert-Equal 409 $dupEmailResult.Status 'Duplicate email returns 409'
+
+$dupPhone = @{}
+foreach ($k in $developerCreate.Keys) { $dupPhone[$k] = $developerCreate[$k] }
+$dupPhone.email = "other.$suffix@test.com"
+$dupPhone.phoneNumber = $developerCreate.phoneNumber
+$dupPhone.gitHubUrl = "https://github.com/other-$suffix"
+$dupPhone.linkedInUrl = "https://linkedin.com/in/other-$suffix"
+$dupPhoneResult = Call-Api -Method POST -Path '/api/v1/developers' -Body $dupPhone
+Assert-Equal 409 $dupPhoneResult.Status 'Duplicate phone returns 409'
+
+$dupGithub = @{}
+foreach ($k in $developerCreate.Keys) { $dupGithub[$k] = $developerCreate[$k] }
+$dupGithub.email = "github.$suffix@test.com"
+$dupGithub.phoneNumber = "22222$suffix"
+$dupGithub.gitHubUrl = $developerCreate.gitHubUrl
+$dupGithub.linkedInUrl = "https://linkedin.com/in/github-$suffix"
+$dupGithubResult = Call-Api -Method POST -Path '/api/v1/developers' -Body $dupGithub
+Assert-Equal 409 $dupGithubResult.Status 'Duplicate GitHub URL returns 409'
+
+$dupLinkedIn = @{}
+foreach ($k in $developerCreate.Keys) { $dupLinkedIn[$k] = $developerCreate[$k] }
+$dupLinkedIn.email = "linkedin.$suffix@test.com"
+$dupLinkedIn.phoneNumber = "33333$suffix"
+$dupLinkedIn.gitHubUrl = "https://github.com/linkedin-$suffix"
+$dupLinkedIn.linkedInUrl = $developerCreate.linkedInUrl
+$dupLinkedInResult = Call-Api -Method POST -Path '/api/v1/developers' -Body $dupLinkedIn
+Assert-Equal 409 $dupLinkedInResult.Status 'Duplicate LinkedIn URL returns 409'
+
+$unknownDev = Call-Api -Method GET -Path '/api/v1/developers/999999'
+Assert-Equal 404 $unknownDev.Status 'Unknown developer ID returns 404'
+
+Write-Host "`n=== Project module ==="
+$projectCreate = @{
+    title       = "DevConnect API $suffix"
+    description = 'Initial project description'
+    status      = 'OPEN'
+    ownerId     = $developerId
+    skillIds    = @($javaId, $postgresId)
+}
+$createProject = Call-Api -Method POST -Path '/api/v1/projects' -Body $projectCreate
+Assert-Equal 201 $createProject.Status 'POST project returns 201'
+$project = $createProject.Body | ConvertFrom-Json
+$projectId = [long]$project.projectId
+Assert-True ($projectId -gt 0) 'Project ID generated by server'
+Assert-Equal 'OPEN' $project.status 'Project status persisted'
+Assert-Equal $developerId ([long]$project.owner.developerId) 'Project owner summary resolved'
+Assert-Equal 2 @($project.skills).Count 'Project has two skills'
+
+$getProject = Call-Api -Method GET -Path "/api/v1/projects/$projectId"
+Assert-Equal 200 $getProject.Status 'GET project by ID'
+$fetchedProject = $getProject.Body | ConvertFrom-Json
+Assert-Equal $projectCreate.title $fetchedProject.title 'Fetched project title matches'
+
+$allProjects = Call-Api -Method GET -Path '/api/v1/projects'
+Assert-Equal 200 $allProjects.Status 'GET all projects'
+Assert-True (@(From-JsonArray $allProjects.Body | Where-Object { [long]$_.projectId -eq $projectId }).Count -eq 1) 'Project list contains created project'
+
+$projectPut = @{
+    title       = "DevConnect API Updated $suffix"
+    description = 'Updated project description'
+    status      = 'IN_PROGRESS'
+    ownerId     = $developerId
+    skillIds    = @($springId)
+}
+$putProject = Call-Api -Method PUT -Path "/api/v1/projects/$projectId" -Body $projectPut
+Assert-Equal 200 $putProject.Status 'PUT project returns 200'
+$updatedProject = $putProject.Body | ConvertFrom-Json
+Assert-Equal $projectPut.title $updatedProject.title 'PUT changed title'
+Assert-Equal 'IN_PROGRESS' $updatedProject.status 'PUT changed status'
+Assert-Equal 1 @($updatedProject.skills).Count 'PUT replaced project skills'
+
+$patchProject = Call-Api -Method PATCH -Path "/api/v1/projects/$projectId" -Body @{ description = 'Partially updated description' }
+Assert-Equal 200 $patchProject.Status 'PATCH project returns 200'
+$patchedProject = $patchProject.Body | ConvertFrom-Json
+Assert-Equal 'Partially updated description' $patchedProject.description 'PATCH changed provided field'
+Assert-Equal $projectPut.title $patchedProject.title 'PATCH left omitted title unchanged'
+Assert-Equal 'IN_PROGRESS' $patchedProject.status 'PATCH left omitted status unchanged'
+Assert-Equal $developerId ([long]$patchedProject.owner.developerId) 'PATCH left omitted owner unchanged'
+Assert-Equal 1 @($patchedProject.skills).Count 'PATCH left omitted skills unchanged'
+
+$patchNullProject = Call-Api -Method PATCH -Path "/api/v1/projects/$projectId" -Body @{ title = $null }
+Assert-Equal 200 $patchNullProject.Status 'PATCH project with explicit null returns 200'
+$nullPatchedProject = $patchNullProject.Body | ConvertFrom-Json
+Assert-Equal $projectPut.title $nullPatchedProject.title 'Explicit null is treated as no change for project'
+
+$projectSearch = Call-Api -Method GET -Path '/api/v1/projects/search?skill=Spring%20Boot'
+Assert-Equal 200 $projectSearch.Status 'Project skill search (matching)'
+Assert-True (@(From-JsonArray $projectSearch.Body | Where-Object { [long]$_.projectId -eq $projectId }).Count -eq 1) 'Matching project skill finds project'
+
+$projectSearchNone = Call-Api -Method GET -Path '/api/v1/projects/search?skill=COBOL'
+Assert-Equal 200 $projectSearchNone.Status 'Project skill search (nonmatching)'
+Assert-Equal 0 (From-JsonArray $projectSearchNone.Body).Count 'Nonmatching project skill returns empty list'
+
+$projectsByDev = Call-Api -Method GET -Path "/api/v1/projects/developer/$developerId"
+Assert-Equal 200 $projectsByDev.Status 'Projects by developer ID'
+Assert-True (@(From-JsonArray $projectsByDev.Body | Where-Object { [long]$_.projectId -eq $projectId }).Count -eq 1) 'Developer project list contains project'
+
+$projectsUnknownDev = Call-Api -Method GET -Path '/api/v1/projects/developer/999999'
+Assert-Equal 404 $projectsUnknownDev.Status 'Projects for unknown developer returns 404'
+
+$unknownProject = Call-Api -Method GET -Path '/api/v1/projects/999999'
+Assert-Equal 404 $unknownProject.Status 'Unknown project ID returns 404'
+
+$badOwner = Call-Api -Method POST -Path '/api/v1/projects' -Body @{
+    title = 'Invalid owner'; description = 'Invalid owner'; status = 'OPEN'; ownerId = 999999; skillIds = @()
+}
+Assert-Equal 404 $badOwner.Status 'Create project with unknown owner returns 404'
+
+$badSkill = Call-Api -Method POST -Path '/api/v1/projects' -Body @{
+    title = 'Invalid skill'; description = 'Invalid skill'; status = 'OPEN'; ownerId = $developerId; skillIds = @(999999)
+}
+Assert-Equal 400 $badSkill.Status 'Create project with unknown skill returns 400'
+
+$missingTitle = Call-Api -Method POST -Path '/api/v1/projects' -Body @{
+    description = 'Missing title'; status = 'OPEN'; ownerId = $developerId; skillIds = @()
+}
+Assert-Equal 400 $missingTitle.Status 'Create project without title returns 400'
+
+Write-Host "`n=== Response shape ==="
+$developerJson = (Call-Api -Method GET -Path "/api/v1/developers/$developerId").Body
+Assert-True ($developerJson -notmatch 'ownedProjects|enrolledProjects|password|members') 'Developer response has no entity graph fields'
+$projectJson = (Call-Api -Method GET -Path "/api/v1/projects/$projectId").Body
+Assert-True ($projectJson -notmatch 'ownedProjects|enrolledProjects|password|"members"') 'Project response has no recursive entity fields'
+Assert-True ($projectJson -match '"owner"\s*:\s*\{[^}]*"developerId"') 'Project owner is a bounded summary'
+
+Write-Host "`n============================================================"
+Write-Host "API CHECK SUMMARY: PASS=$script:Pass FAIL=$script:Fail"
+Write-Host "Created developerId=$developerId projectId=$projectId"
+Write-Host "============================================================"
+
+if ($script:Fail -gt 0) {
+    exit 1
+}
+exit 0
