@@ -91,7 +91,7 @@ public class DeveloperServiceImpl implements DeveloperService {
                 skillResolver.resolve(request.getSkillIds())
         );
 
-        return toResponse(developerRepository.save(developer));
+        return toResponse(developerRepository.saveAndFlush(developer));
     }
 
     @Override
@@ -128,7 +128,8 @@ public class DeveloperServiceImpl implements DeveloperService {
                 skillResolver.resolve(request.getSkillIds())
         );
 
-        return toResponse(developerRepository.save(developer));
+        developer.markUpdated();
+        return toResponse(developerRepository.saveAndFlush(developer));
     }
 
     @Override
@@ -179,7 +180,8 @@ public class DeveloperServiceImpl implements DeveloperService {
             developer.setSkills(skillResolver.resolve(request.getSkillIds()));
         }
 
-        return toResponse(developerRepository.save(developer));
+        developer.markUpdated();
+        return toResponse(developerRepository.saveAndFlush(developer));
     }
 
     // ------------------------------------------------------------------

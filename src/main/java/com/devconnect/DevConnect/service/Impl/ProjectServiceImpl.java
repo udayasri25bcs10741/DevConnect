@@ -94,7 +94,7 @@ public class ProjectServiceImpl implements ProjectService {
         project.setOwner(owner);
         project.setTechStack(skillResolver.resolve(request.getSkillIds()));
 
-        return toResponse(projectRepository.save(project));
+        return toResponse(projectRepository.saveAndFlush(project));
     }
 
     @Override
@@ -115,7 +115,8 @@ public class ProjectServiceImpl implements ProjectService {
         project.setOwner(owner);
         project.setTechStack(skillResolver.resolve(request.getSkillIds()));
 
-        return toResponse(projectRepository.save(project));
+        project.markUpdated();
+        return toResponse(projectRepository.saveAndFlush(project));
     }
 
     @Override
@@ -145,7 +146,8 @@ public class ProjectServiceImpl implements ProjectService {
             project.setTechStack(skillResolver.resolve(request.getSkillIds()));
         }
 
-        return toResponse(projectRepository.save(project));
+        project.markUpdated();
+        return toResponse(projectRepository.saveAndFlush(project));
     }
 
     // ------------------------------------------------------------------

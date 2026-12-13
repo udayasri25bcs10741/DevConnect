@@ -8,7 +8,7 @@ A layered Spring Boot REST API for managing developers, projects, and the skills
 [![H2](https://img.shields.io/badge/H2-2.4.240-blue)](https://www.h2database.com/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-supported-336791)](https://www.postgresql.org/)
 [![Maven](https://img.shields.io/badge/Maven-3.10.0-C71A36)](https://maven.apache.org/)
-[![API checks](https://img.shields.io/badge/API%20checks-71%20passing-brightgreen)](#testing-and-verification)
+[![API checks](https://img.shields.io/badge/API%20checks-119%20passing-brightgreen)](#testing-and-verification)
 
 ---
 
@@ -122,7 +122,7 @@ Design rules enforced throughout the codebase:
 - **DTO boundary.** Controllers accept `Create*`, `Update*`, and `Patch*` DTOs and return `*ResponseDTO` objects. No entity is serialized.
 - **Single responsibility.** Controllers delegate; services own business rules and mapping; repositories own data access.
 - **Explicit references.** Related IDs (`ownerId`, `skillIds`) are resolved through repositories inside the service layer.
-- **Immutable identity.** `developerId`, `projectId`, `skillId`, `createdAt`, and `updatedAt` are assigned by the server.
+- **Server-managed timestamps.** `createdAt` and `updatedAt` are assigned by the server; clients cannot send them. `createdAt` never changes. `updatedAt` advances on every successful `PUT`/`PATCH`, including updates that only change a relationship such as `skillIds` or `ownerId`.
 - **No hidden state.** There are no in-memory maps or hardcoded responses; every read and write goes through JPA.
 
 ---
@@ -224,24 +224,30 @@ spring.jpa.open-in-view=false
 
 The `data/` directory and `*.mv.db` files are excluded from version control.
 
+The H2 console is part of the application. Spring Boot 4 split its autoconfiguration into a separate `org.springframework.boot:spring-boot-h2console` module, so `pom.xml` declares that dependency alongside `spring.h2.console.enabled=true`; without it the documented URL would not be mapped. Open `http://localhost:8080/h2-console` and use the JDBC URL and user above with an empty password.
+
+> **Why H2 is the default.** The Group B starter connected to PostgreSQL with hardcoded `localhost:5432/devconnectB` credentials committed in `application.properties`. This project keeps PostgreSQL as an opt-in profile but defaults to file-based H2 so the API runs without a database server and without committing secrets. No starter credentials were copied.
+
 ### PostgreSQL profile
 
 `application-postgres.properties` reads all connection settings from environment variables, so no credentials are committed.
 
 | Variable | Default |
 |---|---|
-| `DB_URL` | `jdbc:postgresql://localhost:5432/devconnect` |
-| `DB_USERNAME` | `devconnect` |
+| `DB_URL` | `jdbc:postgresql://localhost:5432/devconnectB` |
+| `DB_USERNAME` | `devconnect_b` |
 | `DB_PASSWORD` | *(empty)* |
 
+The database and user names match the starter so an existing starter database can be reused; the starter's hardcoded password is intentionally not carried over.
+
 ```sql
-CREATE USER devconnect WITH PASSWORD 'change-me';
-CREATE DATABASE devconnect OWNER devconnect;
+CREATE USER devconnect_b WITH PASSWORD 'change-me';
+CREATE DATABASE "devconnectB" OWNER devconnect_b;
 ```
 
 ```powershell
-$env:DB_URL = "jdbc:postgresql://localhost:5432/devconnect"
-$env:DB_USERNAME = "devconnect"
+$env:DB_URL = "jdbc:postgresql://localhost:5432/devconnectB"
+$env:DB_USERNAME = "devconnect_b"
 $env:DB_PASSWORD = "change-me"
 .\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=postgres"
 ```
@@ -547,27 +553,29 @@ Skill matching is case-insensitive and exact. A non-matching skill returns `200 
 ### Build
 
 ```powershell
-.\mvnw.cmd test
-.\mvnw.cmd -DskipTests package
+.\mvnw.cmd clean test package
 ```
 
 | Check | Result |
 |---|---|
 | Build | `BUILD SUCCESS` |
-| Spring context test | 1 test, 0 failures |
+| Spring context test | 1 test, 0 failures, 0 errors |
 | Schema and JPQL validation | Passed during startup |
+| Executable jar | `target\DevConnect-0.0.1-SNAPSHOT.jar` |
 
 ### End-to-end API checks
 
-`scripts/api-checks.ps1` creates skills, a developer, and a project, then exercises every endpoint and verification rule against the running application.
+`scripts/api-checks.ps1` creates skills, developers, and a project, then exercises every endpoint and verification rule against the running application.
 
-**Result: 71 checks passed, 0 failed.**
+**Result: 119 checks passed, 0 failed.**
 
 | Area | Coverage |
 |---|---|
-| Developer | Create, list, get, `PUT`, `PATCH`, explicit `null`, skill search, duplicate email/phone/GitHub/LinkedIn, unknown ID |
-| Project | Create, list, get, `PUT`, `PATCH`, explicit `null`, skill search, projects by developer, unknown project/developer/owner/skill, missing title |
-| Persistence | Records survive an application restart |
+| Developer | Create, list, get, `PUT`, `PATCH`, explicit `null`, skill search, skill-only `PATCH`, duplicate email/phone/GitHub/LinkedIn, unknown ID |
+| Project | Create, list, get, `PUT`, `PATCH`, explicit `null`, skill search, skill-only `PATCH`, owner change, projects by developer, unknown project/developer/owner/skill, missing title |
+| Timestamps | `updatedAt` advances after every `PUT`/`PATCH` (field updates, skill-only updates, and owner changes); `createdAt` never changes; a fresh `GET` reports the same values as the write response |
+| H2 console | `/h2-console` returns the login page and executes a SQL query against the live database |
+| Persistence | Records created before a restart are returned unchanged, including timestamps, after the application is restarted |
 | Response shape | No recursive graphs, no inverse collections, no credential fields |
 
 Reproduce with:
@@ -593,6 +601,8 @@ The script is idempotent for skills and generates timestamped developer/project 
 - **Service-layer validation.** Bean Validation annotations are not used; required-field, reference, and uniqueness checks are explicit in the service layer.
 - **Out of scope.** Authentication, authorization, pagination, and global exception handling are not part of this lab.
 - **Database portability.** H2 is the default to keep the project runnable anywhere. PostgreSQL remains available through the `postgres` profile with environment-supplied credentials.
+- **`updatedAt` on relationship-only updates.** Hibernate's `@PreUpdate` callback only fires when the entity's own row is dirty, so replacing a `@ManyToMany` collection (skills, tech stack) or changing `ownerId` alone would not refresh the timestamp. Both entities expose `markUpdated()`, which the service layer calls before `saveAndFlush(...)`. This forces the parent row update and returns the new timestamp in the response. `@PreUpdate` remains as a fallback for any other dirty-row update.
+- **Timestamp precision.** Timestamps are truncated to microseconds, matching the precision of the H2 and PostgreSQL `timestamp` columns, so a response and a subsequent `GET` always report identical values.
 - **Identity gaps.** H2 may skip identity values after failed unique inserts; this is normal database behaviour and does not affect correctness.
 
 ---

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -67,13 +68,26 @@ public class Developer {
 
     @PrePersist
     protected void onCreate() {
-        this.createdAt = LocalDateTime.now();
+        this.createdAt = now();
         this.updatedAt = this.createdAt;
     }
 
     @PreUpdate
     protected void onUpdate() {
-        this.updatedAt = LocalDateTime.now();
+        this.updatedAt = now();
+    }
+
+    /**
+     * Marks this developer as modified.
+     *
+     * <p>Hibernate only fires {@link #onUpdate()} when the developers row itself
+     * is dirty. Changes that touch only a join table (for example replacing the
+     * skill collection) would otherwise leave {@code updatedAt} unchanged.
+     * Calling this method before a flush guarantees the row is updated and the
+     * timestamp advances. {@code createdAt} is never touched.</p>
+     */
+    public void markUpdated() {
+        this.updatedAt = now();
     }
 
     public Developer() {
@@ -213,5 +227,14 @@ public class Developer {
 
     public void setEnrolledProjects(List<ProjectMember> enrolledProjects) {
         this.enrolledProjects = enrolledProjects;
+    }
+
+    /**
+     * Timestamps are stored at microsecond precision (the precision used by the
+     * H2 and PostgreSQL timestamp columns), so a response never reports a value
+     * that differs from a subsequent read.
+     */
+    private static LocalDateTime now() {
+        return LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
     }
 }
